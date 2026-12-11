@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
-"""Cichy zakatek — zimowy las, prototyp 0.3 — w objeciach lasu (Vizard 8).
+"""Cichy zakatek — zimowy las, prototyp 0.4 — w objeciach lasu (Vizard 8).
 Kod uruchamiania Desktop/OpenXR oraz funkcje mesh i box zaadaptowano
 z materialu wykladowcy: liscie_na_strumieniu_alpha_01.py.
 Przed publikacja uzupelnij autora i licencje oryginalu.
 Strzalki: rozgladanie; HOME: widok; H: wskazowka; M: dzwiek; ESC: wyjscie.
+N/B: +/- 2 min cyklu (test); R: wschod. Mysz: lewy przycisk i przeciagnij.
 Opcjonalne pliki: assets/wind.wav, assets/lofi.wav (wlasne lub licencjonowane).
 """
 import math
+import time
 import os
 import random
 import viz
@@ -54,6 +56,8 @@ def start_display():
     return ('DESKTOP', None, None, None, None)
 
 
+lit_nodes = []
+
 def mesh(triangles, color):
     viz.startLayer(viz.TRIANGLES)
     for tri in triangles:
@@ -61,6 +65,7 @@ def mesh(triangles, color):
             viz.vertex(point)
     node = viz.endLayer()
     node.color(color)
+    lit_nodes.append((node, color))
     node.disable(viz.LIGHTING)
     node.disable(viz.CULL_FACE)
     return node
@@ -271,6 +276,67 @@ def toggle_audio():
     muted=not muted
     for sound,volume in audio: sound.volume(0 if muted else volume)
 
+# Cykl artystyczny: 600 s dnia + 600 s nocy. Kolory RGB mnoza
+# bazowe kolory geometrii; nie jest to fizyczna symulacja slonca.
+DAY_SECONDS = 600.0
+NIGHT_SECONDS = 600.0
+CYCLE_SECONDS = DAY_SECONDS + NIGHT_SECONDS
+# Pozycja w cyklu, tint geometrii, kolor nieba i mgly.
+KEYFRAMES = [
+ (0.00, (0.92,0.72,0.70), (0.40,0.32,0.36)),
+ (0.10, (1.10,0.99,0.87), (0.57,0.55,0.54)),
+ (0.20, (1.12,1.10,1.08), (0.65,0.73,0.80)),
+ (0.30, (1.02,1.03,1.08), (0.55,0.64,0.72)),
+ (0.40, (1.02,0.84,0.76), (0.46,0.39,0.40)),
+ (0.50, (0.82,0.65,0.76), (0.35,0.29,0.40)),
+ (0.60, (0.59,0.68,0.86), (0.20,0.26,0.37)),
+ (0.70, (0.43,0.56,0.77), (0.12,0.18,0.28)),
+ (0.80, (0.38,0.50,0.69), (0.09,0.14,0.23)),
+ (0.90, (0.56,0.64,0.80), (0.22,0.28,0.39)),
+ (1.00, (0.92,0.72,0.70), (0.40,0.32,0.36)),
+]
+cycle_start = time.monotonic()
+cycle_offset = 0.0
+last_light = -1.0
+fog_available = True
+
+def mix(a,b,u):
+    return tuple(x+(y-x)*u for x,y in zip(a,b))
+
+def update_light(force=False):
+    global last_light, fog_available
+    elapsed = time.monotonic()-cycle_start
+    if not force and elapsed-last_light < .15:
+        return
+    last_light = elapsed
+    phase = ((elapsed+cycle_offset)%CYCLE_SECONDS)/CYCLE_SECONDS
+    for a,b in zip(KEYFRAMES,KEYFRAMES[1:]):
+        if a[0] <= phase < b[0]:
+            u=(phase-a[0])/(b[0]-a[0])
+            u=u*u*(3-2*u)
+            tint=mix(a[1],b[1],u)
+            sky=mix(a[2],b[2],u)
+            break
+    viz.clearcolor(*sky)
+    if fog_available:
+        try: viz.fogcolor(*sky)
+        except Exception as exc:
+            fog_available=False
+            print('Kolor mgly:',exc)
+    for node,base in lit_nodes:
+        node.color(tuple(min(1,c*f) for c,f in zip(base,tint)))
+
+def jump_phase(minutes):
+    global cycle_offset
+    cycle_offset += minutes*60
+    update_light(True)
+
+def reset_cycle():
+    global cycle_start,cycle_offset
+    cycle_start=time.monotonic()
+    cycle_offset=0.0
+    update_light(True)
+
 yaw,pitch,t=0.,0.,0.
 def home():
     global yaw,pitch
@@ -283,17 +349,34 @@ def update():
     global yaw,pitch,t
     dt=min(max(viz.getFrameElapsed(),0),.1)
     t+=dt
+    update_light()
     if display[0]=='DESKTOP':
         yaw+=35*dt*(int(viz.key.isDown(viz.KEY_RIGHT))-int(viz.key.isDown(viz.KEY_LEFT)))
         pitch+=25*dt*(int(viz.key.isDown(viz.KEY_DOWN))-int(viz.key.isDown(viz.KEY_UP)))
-        pitch=max(-89.9,min(89.9,pitch))
+        yaw %= 360
+        pitch=max(-90,min(90,pitch))
         viz.MainView.setEuler([yaw,pitch,0])
     for f in flakes:
         f[2]-=f[4]*dt
         if f[2]<.03: f[2]=10.
         f[0].setPosition([f[1]+.25*math.sin(t*.35+f[5]),f[2],f[3]+.15*math.cos(t*.25+f[5])])
 
+# Mysz: przytrzymaj lewy przycisk i przeciagnij (tylko Desktop).
+def mouse_look(e):
+    global yaw,pitch
+    if display[0] != 'DESKTOP' or not viz.mouse.getState() & viz.MOUSEBUTTON_LEFT:
+        return
+    yaw=(yaw+e.dx*.20)%360
+    pitch=max(-90,min(90,pitch-e.dy*.20))
+    viz.MainView.setEuler([yaw,pitch,0])
+
+if display[0]=='DESKTOP':
+    viz.callback(viz.MOUSE_MOVE_EVENT,mouse_look)
 home()
+update_light(True)
+vizact.onkeydown('n',lambda: jump_phase(2))
+vizact.onkeydown('b',lambda: jump_phase(-2))
+vizact.onkeydown('r',reset_cycle)
 vizact.onkeydown(viz.KEY_HOME,home)
 vizact.onkeydown('h',toggle_hint)
 vizact.onkeydown('m',toggle_audio)
